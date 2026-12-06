@@ -2,13 +2,14 @@
 
 * ``GET /ui``                — the dashboard single-page app
 * ``GET /ui/static/<file>``  — its assets
-* ``GET /recent``            — recent scored events (ring buffer)
-* ``GET /events/stream``     — Server-Sent Events feed of scored requests
-* ``GET /alerts``            — recent alert decisions
-* ``POST /admin/mode``       — runtime shadow-mode toggle
-* ``GET /demo/attack-types`` — synthetic attack catalogue
-* ``POST /demo/generate``    — generate + score one synthetic request
-* ``POST /demo/burst``       — generate + score a burst from one client IP
+* ``GET /recent``            — recent scored events (ring buffer) — requires admin key
+* ``GET /events/stream``     — Server-Sent Events feed of scored requests — requires admin key
+* ``GET /alerts``            — recent alert decisions — requires admin key
+* ``GET /model``             — model metadata — requires admin key
+* ``POST /admin/mode``       — runtime shadow-mode toggle — requires admin key
+* ``GET /demo/attack-types`` — synthetic attack catalogue — requires admin key
+* ``POST /demo/generate``    — generate + score one synthetic request — requires admin key
+* ``POST /demo/burst``       — generate + score a burst from one client IP — requires admin key
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from src.pii import sanitize_request
 from .schemas import BurstRequest, DemoRequest, ModeRequest
 from .security import require_admin_key
 
-router = APIRouter(tags=["dashboard"])
+router = APIRouter(tags=["dashboard"], dependencies=[Depends(require_admin_key)])
 
 DASHBOARD_DIR = Path(__file__).resolve().parents[1] / "dashboard"
 ALLOWED_ASSETS = {"styles.css", "app.js"}
@@ -103,6 +104,11 @@ async def recent_alerts(request: Request, limit: int = Query(default=100, le=500
     return {"alerts": alerts.recent_alerts(limit=limit)}
 
 
+@router.get("/model")
+async def model_info(request: Request) -> dict[str, Any]:
+    return request.app.state.detector.info()
+
+
 @router.post("/admin/mode", dependencies=[Depends(require_admin_key)])
 async def set_mode(payload: ModeRequest, request: Request) -> dict[str, Any]:
     """Toggle shadow mode at runtime.
@@ -147,7 +153,7 @@ def _demo_payload(record: dict[str, Any], include_context: bool, client_ip: str 
     return payload
 
 
-@router.post("/demo/generate", dependencies=[Depends(require_admin_key)])
+@router.post("/demo/generate")
 async def demo_generate(payload: DemoRequest, request: Request) -> JSONResponse:
     if not request.app.state.settings.enable_demo:
         raise HTTPException(status_code=403, detail="demo endpoints are disabled")
@@ -173,7 +179,7 @@ async def demo_generate(payload: DemoRequest, request: Request) -> JSONResponse:
     )
 
 
-@router.post("/demo/burst", dependencies=[Depends(require_admin_key)])
+@router.post("/demo/burst")
 async def demo_burst(payload: BurstRequest, request: Request) -> JSONResponse:
     if not request.app.state.settings.enable_demo:
         raise HTTPException(status_code=403, detail="demo endpoints are disabled")

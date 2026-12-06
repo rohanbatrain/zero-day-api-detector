@@ -112,6 +112,24 @@ def _body_to_bytes(body: Any) -> bytes:
     return json.dumps(body, separators=(",", ":"), default=str).encode("utf-8")
 
 
+def _extract_client_ip(headers: dict[str, str], trusted_hops: int = 0) -> str:
+    """Extract client IP from headers, respecting trusted proxy hop count.
+
+    If trusted_hops > 0, we read from the RIGHT of X-Forwarded-For, skipping
+    the last N entries which are assumed to be our trusted proxies.
+    """
+    forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for")
+    if not forwarded:
+        return "0.0.0.0"
+
+    parts = [p.strip() for p in forwarded.split(",")]
+    if trusted_hops > 0 and len(parts) > trusted_hops:
+        # Trust the last N hops (our proxies), read the client IP from the right
+        return parts[-(trusted_hops + 1)]
+    # No trusted hops configured: fall back to leftmost (original behavior)
+    return parts[0]
+
+
 def from_payload(payload: dict[str, Any]) -> ParsedRequest:
     """Build a ParsedRequest from the service JSON schema (service/schemas.py)."""
     raw_path = str(payload.get("path") or "/")
@@ -149,9 +167,9 @@ def from_payload(payload: dict[str, Any]) -> ParsedRequest:
 
     client_ip = payload.get("client_ip")
     if not client_ip:
-        forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for")
-        if forwarded:
-            client_ip = forwarded.split(",")[0].strip()
+        from .config import get_settings
+        settings = get_settings()
+        client_ip = _extract_client_ip(headers, settings.trusted_proxy_hops)
     if not client_ip:
         client_ip = "0.0.0.0"
 

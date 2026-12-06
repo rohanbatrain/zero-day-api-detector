@@ -185,9 +185,11 @@ class AnomalyEnsemble:
     # Scoring
     # ------------------------------------------------------------------
 
-    def _ensure_frame(self, data: pd.DataFrame | dict[str, float] | list[dict[str, float]]) -> pd.DataFrame:
+    def _ensure_frame(self, data: pd.DataFrame | dict[str, float] | list[dict[str, float]] | np.ndarray) -> pd.DataFrame:
         if isinstance(data, pd.DataFrame):
             frame = data
+        elif isinstance(data, np.ndarray):
+            frame = pd.DataFrame(data, columns=self.feature_names)
         elif isinstance(data, dict):
             frame = pd.DataFrame([{name: float(data.get(name, 0.0)) for name in self.feature_names}])
         else:
@@ -263,6 +265,78 @@ class AnomalyEnsemble:
         if explain:
             result["top_features"] = self.explain(features)
         return result
+
+    def score_batch(self, feature_vectors: list[list[float]], explain: bool = False) -> list[dict[str, Any]]:
+        """Score multiple feature vectors at once for efficiency.
+
+        Args:
+            feature_vectors: List of feature vectors (each a list of floats in feature_names order)
+            explain: Whether to include top_features explanation (default False for batch)
+
+        Returns:
+            List of result dicts (same format as score_features but without top_features by default)
+        """
+        if not feature_vectors:
+            return []
+
+        import numpy as np
+        frame = self._ensure_frame(np.array(feature_vectors))
+        group_ranks_df = self.group_ranks(frame)
+        univariate_df = self.univariate_ranks(frame)
+
+        # Compute combined scores (max of group and univariate)
+        group_max = group_ranks_df.max(axis=1).to_numpy()
+        univariate_max = univariate_df.max(axis=1).to_numpy()
+        scores = np.maximum(group_max, univariate_max)
+        is_anomalies = scores >= self.threshold
+
+        # Compute percentiles
+        percentiles = (
+            np.searchsorted(self.train_combined_sample, scores, side="right")
+            / max(len(self.train_combined_sample), 1)
+            * 100.0
+        )
+
+        # Compute triggers
+        trigger_types = np.where(group_max >= univariate_max, "isolation_forest", "univariate")
+        trigger_signals = np.where(
+            group_max >= univariate_max,
+            group_ranks_df.idxmax(axis=1).to_numpy(),
+            univariate_df.idxmax(axis=1).to_numpy(),
+        )
+
+        results = []
+        for i in range(len(feature_vectors)):
+            score = float(scores[i])
+            is_anomaly = bool(is_anomalies[i])
+            percentile = float(percentiles[i])
+            trigger_type = str(trigger_types[i])
+            trigger_signal = str(trigger_signals[i])
+
+            # Components (simplified for batch)
+            group_ranks = {name: round(float(group_ranks_df.iloc[i][name]), 4) for name in group_ranks_df.columns}
+            univariate_ranks = {name: round(float(univariate_df.iloc[i][name]), 4) for name in univariate_df.columns}
+            univariate_top5 = dict(sorted(univariate_ranks.items(), key=lambda x: x[1], reverse=True)[:5])
+
+            result: dict[str, Any] = {
+                "score": round(score, 6),
+                "threshold": round(self.threshold, 6),
+                "is_anomaly": is_anomaly,
+                "percentile": round(percentile, 3),
+                "trigger": {"type": trigger_type, "signal": trigger_signal},
+                "components": {
+                    "isolation_forest": group_ranks,
+                    "univariate": univariate_top5,
+                },
+                "model_trained_at": self.metadata.get("trained_at"),
+            }
+            if explain:
+                # Build features dict for explain
+                features = {name: float(frame.iloc[i][name]) for name in self.feature_names}
+                result["top_features"] = self.explain(features)
+            results.append(result)
+
+        return results
 
     def explain(self, features: dict[str, float], top_k: int = 5) -> list[dict[str, Any]]:
         """Rank features by absolute z-score vs the learned normal baseline."""

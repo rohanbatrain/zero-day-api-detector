@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import asynccontextmanager
+from importlib.metadata import version as pkg_version
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -50,6 +51,8 @@ from .state import build_store
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("zero_day.service")
 
+__version__ = pkg_version("zero-day-api-detector")
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
@@ -59,7 +62,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.settings = settings
         app.state.started_at = time.time()
-        app.state.detector = DetectorStore(settings.model_path, expected_sha256=settings.model_sha256_expected)
+        app.state.detector = DetectorStore(
+            settings.model_path,
+            expected_sha256=settings.model_sha256_expected,
+            alert_percentile=settings.alert_percentile,
+        )
         app.state.detector.load()
         app.state.store = await build_store(settings)
         app.state.alerts = AlertManager(settings, app.state.store)
@@ -82,7 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     docs_enabled = settings.enable_dashboard and not settings.is_production
     app = FastAPI(
         title="Zero-Day API Anomaly Detection Service",
-        version="1.0.0",
+        version=__version__,
         description=(
             "Out-of-band, API-agnostic anomaly detection. Requests are scored against an "
             "unsupervised Isolation Forest ensemble calibrated to the top percentile of "
@@ -130,9 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             uptime_seconds=round(time.time() - request.app.state.started_at, 3),
         )
 
-    @app.get("/model")
-    async def model_info(request: Request) -> dict:
-        return request.app.state.detector.info()
+
 
     @app.get("/stats", response_model=StatsResponse)
     async def stats(request: Request) -> StatsResponse:

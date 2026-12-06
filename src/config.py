@@ -118,12 +118,13 @@ class Settings:
 
     bootstrap_mode: bool = field(default_factory=lambda: _env_bool("BOOTSTRAP_MODE", False))
     enable_demo: bool = field(default_factory=lambda: _env_bool("ENABLE_DEMO", True))
-    enable_dashboard: bool = field(default_factory=lambda: _env_bool("ENABLE_DASHBOARD", True))
+    enable_dashboard: bool = field(default_factory=lambda: _env_bool("ENABLE_DASHBOARD", False))
     telemetry_enabled: bool = field(default_factory=lambda: _env_bool("TELEMETRY_ENABLED", True))
     telemetry_path: Path = field(default_factory=lambda: _env_path("TELEMETRY_PATH", TELEMETRY_PATH))
     feedback_path: Path = field(default_factory=lambda: _env_path("FEEDBACK_PATH", FEEDBACK_PATH))
 
     ip_hash_salt: str = field(default_factory=lambda: os.getenv("IP_HASH_SALT", DEFAULT_IP_HASH_SALT))
+    trusted_proxy_hops: int = field(default_factory=lambda: _env_int("TRUSTED_PROXY_HOPS", 0))
 
     # Production hardening. All optional in development; validated for production.
     environment: str = field(
@@ -192,6 +193,11 @@ class Settings:
             problems.append("ALLOWED_HOSTS must list explicit hostnames in production")
         if self.enable_demo:
             problems.append("ENABLE_DEMO must be false in production")
+        if self.enable_dashboard:
+            logger.warning(
+                "ENABLE_DASHBOARD is true in production; ensure ADMIN_API_KEY is set and "
+                "dashboard endpoints are protected (they now require admin key)."
+            )
 
         if problems:
             raise RuntimeError("Invalid production configuration: " + "; ".join(problems))

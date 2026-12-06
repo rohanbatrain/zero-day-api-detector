@@ -53,11 +53,10 @@ async def require_admin_key(
 
 
 class MaxBodySizeMiddleware:
-    """Reject requests whose declared body exceeds the configured limit.
+    """Reject requests whose body exceeds the configured limit.
 
-    This is a cheap first line of defence for JSON-bomb style payloads. It
-    checks Content-Length only; streaming/chunked bodies still need a proxy
-    body limit at the edge.
+    Checks Content-Length for known-length bodies. For chunked/streaming
+    bodies, counts bytes as they are read to enforce the limit.
     """
 
     def __init__(self, app: ASGIApp, max_bytes: int) -> None:
@@ -87,6 +86,27 @@ class MaxBodySizeMiddleware:
                 )
                 await response(scope, receive, send)
                 return
+
+        # For chunked/streaming bodies, wrap receive to count bytes
+        if headers.get("transfer-encoding", "").lower() == "chunked" or raw_length is None:
+            bytes_received = 0
+
+            async def limited_receive() -> Message:
+                nonlocal bytes_received
+                message = await receive()
+                if message["type"] == "http.request":
+                    body = message.get("body", b"")
+                    bytes_received += len(body)
+                    if bytes_received > self.max_bytes:
+                        raise ValueError(f"request body exceeds {self.max_bytes} bytes")
+                return message
+
+            try:
+                await self.app(scope, limited_receive, send)
+            except ValueError as exc:
+                response = JSONResponse({"detail": str(exc)}, status_code=413)
+                await response(scope, receive, send)
+            return
 
         await self.app(scope, receive, send)
 

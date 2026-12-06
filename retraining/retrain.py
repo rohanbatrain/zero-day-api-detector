@@ -77,6 +77,28 @@ def load_telemetry(path: Path, window_hours: float | None = None) -> pd.DataFram
         frame = frame[frame["timestamp"] >= cutoff]
     if frame.empty:
         raise SystemExit(f"No telemetry within the last {window_hours}h.")
+
+    # Join feedback labels from feedback.jsonl by request_id
+    feedback_path = TELEMETRY_PATH.parent / "feedback.jsonl"
+    if feedback_path.exists():
+        feedback_rows: list[dict[str, Any]] = []
+        with open(feedback_path, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    feedback_rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        if feedback_rows:
+            feedback_df = pd.DataFrame(feedback_rows)
+            # Keep only the latest label per request_id
+            feedback_df = feedback_df.sort_values("timestamp").drop_duplicates(subset="request_id", keep="last")
+            # Merge labels into telemetry
+            frame = frame.merge(feedback_df[["request_id", "label"]], on="request_id", how="left")
+            logger.info("Merged %d feedback labels into telemetry", feedback_df["label"].notna().sum())
+
     return frame.reset_index(drop=True)
 
 
@@ -90,17 +112,38 @@ def telemetry_features(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.loc[:, list(FEATURE_NAMES)].astype(np.float64)
 
 
-def recalibrate_threshold(model_path: Path, telemetry: pd.DataFrame, percentile: float, dry_run: bool) -> dict[str, Any]:
+def recalibrate_threshold(model_path: Path, telemetry: pd.DataFrame, percentile: float, dry_run: bool, force: bool = False) -> dict[str, Any]:
     ensemble = load_model(model_path)
     scores = telemetry["score"].astype(float).to_numpy()
     new_threshold = float(np.quantile(scores, percentile / 100.0))
+
+    # Check threshold drift limit
+    old_threshold = ensemble.threshold
+    if old_threshold > 0:
+        threshold_drift = abs(new_threshold - old_threshold) / old_threshold
+    else:
+        threshold_drift = float("inf")
+    threshold_drift_exceeded = threshold_drift > MAX_THRESHOLD_DRIFT_FRACTION
+
+    review_required = threshold_drift_exceeded
+    if review_required and not dry_run and not force:
+        raise SystemExit(
+            "Bootstrap calibration blocked: threshold drift exceeds limit. "
+            f"Threshold drift: {threshold_drift:.1%} (limit: {MAX_THRESHOLD_DRIFT_FRACTION:.0%}). "
+            "Use --force to override (requires manual review)."
+        )
+
     report = {
         "mode": "bootstrap",
         "calibrated_at": iso_now(),
         "samples": int(len(scores)),
         "percentile": percentile,
-        "old_threshold": ensemble.threshold,
+        "old_threshold": old_threshold,
         "new_threshold": new_threshold,
+        "threshold_drift_fraction": round(threshold_drift, 4) if threshold_drift != float("inf") else None,
+        "threshold_drift_exceeded": threshold_drift_exceeded,
+        "max_allowed_threshold_drift": MAX_THRESHOLD_DRIFT_FRACTION,
+        "review_required": review_required,
         "live_score_mean": round(float(scores.mean()), 6),
         "live_score_p50": round(float(np.quantile(scores, 0.5)), 6),
         "live_score_p99": round(float(np.quantile(scores, 0.99)), 6),
@@ -110,7 +153,23 @@ def recalibrate_threshold(model_path: Path, telemetry: pd.DataFrame, percentile:
         ensemble.metadata["bootstrap_calibrated_at"] = report["calibrated_at"]
         ensemble.metadata["bootstrap_samples"] = report["samples"]
         save_model(ensemble, model_path)
+        # Write manifest with allowed checksums
+        manifest_path = model_path.with_suffix(model_path.suffix + ".sha256")
+        import hashlib
+        digest = hashlib.sha256()
+        with open(model_path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        new_checksum = digest.hexdigest()
+        with open(manifest_path, "a", encoding="utf-8") as handle:
+            handle.write(new_checksum + "\n")
+        report["model_sha256"] = new_checksum
     return report
+
+
+# Drift limits for retraining safety
+MAX_THRESHOLD_DRIFT_FRACTION = 0.10  # Max 10% threshold change per retrain
+MAX_FEATURE_PSI_DRIFT = 0.25         # Max PSI per feature before requiring review
 
 
 def full_retrain(model_path: Path, telemetry: pd.DataFrame, args: argparse.Namespace) -> dict[str, Any]:
@@ -146,15 +205,46 @@ def full_retrain(model_path: Path, telemetry: pd.DataFrame, args: argparse.Names
     reference = {name: ensemble.feature_cdf[name] for name in FEATURE_NAMES if name in ensemble.feature_cdf}
     current = {name: frame[name].to_numpy() for name in reference}
     drift_rows = feature_drift_report(reference, current) if reference else []
+    drift_verdict_result = drift_verdict(drift_rows) if drift_rows else "unknown"
+
+    # Check threshold drift limit
+    old_threshold = ensemble.threshold
+    new_threshold = new_ensemble.threshold
+    if old_threshold > 0:
+        threshold_drift = abs(new_threshold - old_threshold) / old_threshold
+    else:
+        threshold_drift = float("inf")
+    threshold_drift_exceeded = threshold_drift > MAX_THRESHOLD_DRIFT_FRACTION
+
+    # Check feature drift limits
+    major_feature_drift = any(row["level"] == "major" for row in drift_rows)
+    moderate_feature_drift = any(row["level"] == "moderate" for row in drift_rows)
+
+    # Determine if review is required
+    review_required = drift_verdict_result == "retrain" or threshold_drift_exceeded or major_feature_drift
+    if review_required and not args.dry_run and not getattr(args, "force", False):
+        raise SystemExit(
+            "Retrain blocked: major drift detected or threshold drift exceeds limit. "
+            f"Threshold drift: {threshold_drift:.1%} (limit: {MAX_THRESHOLD_DRIFT_FRACTION:.0%}), "
+            f"Drift verdict: {drift_verdict_result}. "
+            "Use --force to override (requires manual review)."
+        )
+
     report = {
         "mode": "full_retrain",
         "retrained_at": iso_now(),
         "training_samples": int(len(training)),
         "window_hours": args.window_hours,
-        "old_threshold": ensemble.threshold,
-        "new_threshold": new_ensemble.threshold,
+        "old_threshold": old_threshold,
+        "new_threshold": new_threshold,
+        "threshold_drift_fraction": round(threshold_drift, 4) if threshold_drift != float("inf") else None,
+        "threshold_drift_exceeded": threshold_drift_exceeded,
+        "max_allowed_threshold_drift": MAX_THRESHOLD_DRIFT_FRACTION,
         "drift": drift_rows[:15],
-        "drift_verdict": drift_verdict(drift_rows) if drift_rows else "unknown",
+        "drift_verdict": drift_verdict_result,
+        "major_feature_drift": major_feature_drift,
+        "moderate_feature_drift": moderate_feature_drift,
+        "review_required": review_required,
         "score_drift": score_drift(ensemble.train_combined_sample, new_ensemble.train_combined_sample)
         if len(ensemble.train_combined_sample)
         else {},
@@ -166,8 +256,20 @@ def full_retrain(model_path: Path, telemetry: pd.DataFrame, args: argparse.Names
         if model_path.exists():
             shutil.copy2(model_path, archive)
         save_model(new_ensemble, model_path)
+        # Write manifest with allowed checksums
+        manifest_path = model_path.with_suffix(model_path.suffix + ".sha256")
+        import hashlib
+        digest = hashlib.sha256()
+        with open(model_path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        new_checksum = digest.hexdigest()
+        # Append to manifest
+        with open(manifest_path, "a", encoding="utf-8") as handle:
+            handle.write(new_checksum + "\n")
         _prune_archives(MODEL_ARCHIVE_DIR, keep=args.keep)
         report["archived_to"] = str(archive)
+        report["model_sha256"] = new_checksum
 
     return report
 
@@ -198,6 +300,7 @@ def main() -> None:
     parser.add_argument("--keep", type=int, default=5, help="archives to retain")
     parser.add_argument("--bootstrap", action="store_true", help="recalibrate threshold only")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force", action="store_true", help="override drift limits (requires manual review)")
     args = parser.parse_args()
 
     ensure_dirs()
@@ -205,7 +308,7 @@ def main() -> None:
     logger.info("Loaded %s telemetry rows from %s", len(telemetry), args.telemetry)
 
     if args.bootstrap:
-        report = recalibrate_threshold(args.model, telemetry, args.percentile, args.dry_run)
+        report = recalibrate_threshold(args.model, telemetry, args.percentile, args.dry_run, args.force)
     else:
         report = full_retrain(args.model, telemetry, args)
 
