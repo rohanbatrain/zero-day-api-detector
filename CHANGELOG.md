@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows
 * Compose reference stack trains the model once, then serves it from volumes.
 * Dependencies now have upper bounds and development tooling is separate.
 * `verify_all.sh` works outside a local virtualenv and uses `npm ci`.
+* API docs and the OpenAPI schema are disabled when `APP_ENV=production`.
 
 ## [1.0.0] - 2026-09-18
 
