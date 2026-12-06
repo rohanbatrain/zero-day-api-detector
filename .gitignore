@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+.ipynb_checkpoints/
+
+# Generated data / artifacts (keep directory structure via .gitkeep)
+data/*.json
+data/*.csv
+data/*.jsonl
+models/*.pkl
+models/archive/
+reports/evaluation_report.json
+reports/retraining_log.jsonl
+logs/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!deploy/.env.example
+
+# Node (dashboard tests)
+node_modules/
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

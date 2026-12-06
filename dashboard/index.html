@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>Zero-Day API Detector — Security Operations</title>
+  <link rel="stylesheet" href="/ui/static/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2338bdf8' d='M12 2 4 5v6c0 5.25 3.4 10.74 8 12 4.6-1.26 8-6.75 8-12V5l-8-3z'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 2 4 5v6c0 5.25 3.4 10.74 8 12 4.6-1.26 8-6.75 8-12V5l-8-3z"/>
+        <path class="brand-mark-inner" d="M12 7v6m0 3.5v.5" />
+      </svg>
+      <div>
+        <h1>Zero-Day API Detector</h1>
+        <p class="subtitle">Unsupervised anomaly detection · out-of-band · fail-open</p>
+      </div>
+    </div>
+
+    <div class="topbar-status">
+      <span id="status-dot" class="dot dot-unknown" title="service status"></span>
+      <div class="status-meta">
+        <span id="status-label">connecting…</span>
+        <span id="status-sub" class="muted"></span>
+      </div>
+      <span id="mode-badge" class="badge badge-muted">mode ?</span>
+      <span id="store-badge" class="badge badge-muted">store ?</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="api-key" class="btn btn-ghost" title="Set the admin API key for demo and mode actions">API key</button>
+      <button id="toggle-mode" class="btn" title="Toggle shadow mode (score only, no alerts)">Shadow mode</button>
+      <button id="toggle-pause" class="btn" title="Pause / resume the live feed">Pause feed</button>
+      <a class="btn btn-ghost" href="/docs" target="_blank" rel="noreferrer">API docs</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpis" aria-label="Key metrics">
+      <article class="kpi"><span class="kpi-label">Requests scored</span><strong id="kpi-scored">0</strong><span class="kpi-foot muted">since start</span></article>
+      <article class="kpi"><span class="kpi-label">Anomalies flagged</span><strong id="kpi-anomalies" class="kpi-danger">0</strong><span class="kpi-foot muted">score ≥ threshold</span></article>
+      <article class="kpi"><span class="kpi-label">Anomaly rate</span><strong id="kpi-rate">0.00%</strong><span class="kpi-foot muted">all scored traffic</span></article>
+      <article class="kpi"><span class="kpi-label">Alerts sent</span><strong id="kpi-alerts">0</strong><span class="kpi-foot muted">Slack / SIEM</span></article>
+      <article class="kpi"><span class="kpi-label">Suppressed</span><strong id="kpi-suppressed">0</strong><span class="kpi-foot muted">bootstrap + cooldown</span></article>
+      <article class="kpi"><span class="kpi-label">Mean score</span><strong id="kpi-mean">—</strong><span class="kpi-foot muted">recent window</span></article>
+    </section>
+
+    <section class="grid grid-2">
+      <article class="panel">
+        <header class="panel-head">
+          <h2>Live anomaly timeline</h2>
+          <span class="muted" id="timeline-meta">last 150 events</span>
+        </header>
+        <canvas id="timeline" height="220" aria-label="Anomaly score timeline"></canvas>
+        <div class="legend">
+          <span><i class="swatch swatch-normal"></i> normal</span>
+          <span><i class="swatch swatch-anomaly"></i> anomaly</span>
+          <span><i class="swatch swatch-threshold"></i> threshold</span>
+        </div>
+      </article>
+
+      <article class="panel">
+        <header class="panel-head">
+          <h2>Score distribution</h2>
+          <span class="muted" id="histogram-meta">recent events</span>
+        </header>
+        <canvas id="histogram" height="220" aria-label="Score distribution histogram"></canvas>
+        <div class="legend">
+          <span><i class="swatch swatch-normal"></i> normal</span>
+          <span><i class="swatch swatch-anomaly"></i> anomaly</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="grid grid-feed">
+      <article class="panel panel-feed">
+        <header class="panel-head">
+          <h2>Live request feed</h2>
+          <div class="feed-controls">
+            <div class="chips" role="tablist">
+              <button class="chip chip-active" data-filter="all">All</button>
+              <button class="chip" data-filter="anomaly">Anomalies</button>
+            </div>
+            <input id="feed-search" type="search" placeholder="filter by path…" aria-label="filter by path" />
+            <span id="feed-count" class="muted"></span>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table class="feed">
+            <thead>
+              <tr>
+                <th>Time</th><th>Method</th><th>Path</th><th>Client</th>
+                <th class="num">Score</th><th class="num">Pct</th><th>Trigger</th><th>Top driver</th>
+              </tr>
+            </thead>
+            <tbody id="feed-body" aria-live="polite"></tbody>
+          </table>
+          <p id="feed-empty" class="empty">No traffic yet — send something from the test bench, or point the mirror sink at real traffic.</p>
+        </div>
+      </article>
+
+      <aside class="stack">
+        <article class="panel">
+          <header class="panel-head"><h2>Test bench</h2><span class="muted">synthetic traffic</span></header>
+          <div class="bench-grid">
+            <label>Traffic type
+              <select id="demo-kind">
+                <option value="normal">Normal request</option>
+                <option value="attack" selected>Attack request</option>
+              </select>
+            </label>
+            <label>Attack pattern
+              <select id="demo-attack"></select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="demo-context" checked /> include recorded behavioural context</label>
+          <div class="bench-actions">
+            <button id="demo-send" class="btn btn-primary">Send request</button>
+            <button id="demo-burst" class="btn">Burst 30 from one IP</button>
+          </div>
+          <div id="demo-result" class="bench-result empty">Results will appear here.</div>
+        </article>
+
+        <article class="panel">
+          <header class="panel-head"><h2>Alert log</h2><span class="muted" id="alerts-count">0</span></header>
+          <ul id="alerts-list" class="alerts"></ul>
+          <p id="alerts-empty" class="empty">No alerts recorded.</p>
+        </article>
+
+        <article class="panel">
+          <header class="panel-head"><h2>Model &amp; pipeline</h2><span class="muted" id="model-tag">—</span></header>
+          <dl class="model-list">
+            <div><dt>Trained</dt><dd id="model-trained">—</dd></div>
+            <div><dt>Threshold</dt><dd id="model-threshold">—</dd></div>
+            <div><dt>Features</dt><dd id="model-features">—</dd></div>
+            <div><dt>State store</dt><dd id="model-store">—</dd></div>
+            <div><dt>Uptime</dt><dd id="model-uptime">—</dd></div>
+            <div><dt>Model path</dt><dd id="model-path" class="mono">—</dd></div>
+          </dl>
+          <div class="links">
+            <a href="/health" target="_blank" rel="noreferrer">/health</a>
+            <a href="/stats" target="_blank" rel="noreferrer">/stats</a>
+            <a href="/model" target="_blank" rel="noreferrer">/model</a>
+            <a href="/recent" target="_blank" rel="noreferrer">/recent</a>
+          </div>
+        </article>
+      </aside>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <h2 id="drawer-title">Request detail</h2>
+      <button id="drawer-close" class="btn btn-ghost" aria-label="close detail">Close</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+  <div id="drawer-scrim" class="scrim" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <footer class="footer muted">
+    Zero-Day API Anomaly Detection System · Phase 3 shadow deployment ·
+    <span id="footer-updated">—</span>
+  </footer>
+
+  <script src="/ui/static/app.js"></script>
+</body>
+</html>

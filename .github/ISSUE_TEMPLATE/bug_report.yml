@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a reproducible defect in the detector, dashboard or deployment.
+title: "[bug] "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not include real customer data, request
+        bodies, API keys or webhook URLs. See SECURITY.md for vulnerabilities.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the actual behaviour.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `python scripts/run_pipeline.py`
+        2. Start `uvicorn service.main:app`
+        3. POST /score with ...
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit / version
+      placeholder: output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Phase 1 pipeline / model
+        - Scoring service
+        - Mirror sink / proxy
+        - Dashboard
+        - Streaming / retraining
+        - Docker / deployment
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed secrets, tokens, IPs and customer data from logs and screenshots.
+          required: true
+        - label: I searched existing issues for a duplicate.
+          required: true

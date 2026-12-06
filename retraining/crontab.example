@@ -1,0 +1,14 @@
+# Periodic model maintenance (report S8.4).
+#
+# Install with:  crontab -e
+# Assumes the repository lives at /opt/zero-day-api-detector with the virtual
+# environment in .venv. Adjust paths as needed.
+
+# Nightly retraining at 03:15 on recent telemetry (72h window).
+15 3 * * * cd /opt/zero-day-api-detector && .venv/bin/python -m retraining.retrain --window-hours 72 >> logs/retrain.log 2>&1
+
+# Hourly drift check (dry run — logs a verdict without touching the model).
+0 * * * * cd /opt/zero-day-api-detector && .venv/bin/python -m retraining.retrain --window-hours 24 --dry-run >> logs/drift.log 2>&1
+
+# One-off bootstrap calibration after the 24-48h shadow-mode period:
+#   cd /opt/zero-day-api-detector && .venv/bin/python -m retraining.retrain --bootstrap --window-hours 48

@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest a model, service, deployment or documentation improvement.
+title: "[feature] "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Keep the fail-open and API-agnostic constraints in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How would we measure it?
+      description: Detection rate, false positives, latency, operability, etc.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Model quality
+        - Feature engineering
+        - Scoring service
+        - Dashboard
+        - Deployment / operations
+        - Documentation
+        - Developer experience
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I read CONTRIBUTING.md and SECURITY.md.
+          required: true

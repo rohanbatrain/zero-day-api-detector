@@ -1,0 +1,86 @@
+# Envoy request mirroring (report S7.1, S8.1.3).
+#
+# The original request is forwarded to the demo API unmodified while an exact
+# copy is mirrored to the detection pipeline. Mirror responses are discarded
+# and mirror failures never propagate to the client: the detector is fully
+# out-of-band and fail-open.
+#
+# Reference: https://www.envoyproxy.io/docs/envoy/latest/start/sandboxes/route-mirror
+
+admin:
+  address:
+    socket_address:
+      address: 0.0.0.0
+      port_value: 9901
+
+static_resources:
+  listeners:
+    - name: ingress
+      address:
+        socket_address:
+          address: 0.0.0.0
+          port_value: 10000
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress_http
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        text_format: "[%START_TIME%] %REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %RESPONSE_CODE% %DURATION%ms\n"
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: api
+                      domains: ["*"]
+                      routes:
+                        - match:
+                            prefix: "/"
+                          route:
+                            cluster: demo_api
+                            timeout: 15s
+                            # Mirror 100% of traffic in shadow mode. Lower it
+                            # with runtime_fraction to sample (e.g. 10%):
+                            #   runtime_fraction:
+                            #     default_value: {numerator: 10, denominator: HUNDRED}
+                            #     runtime_key: mirror.percent
+                            request_mirror_policies:
+                              - cluster: mirror_sink
+                                timeout: 5s
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    - name: demo_api
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: demo_api
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: demo-api
+                      port_value: 9000
+
+    - name: mirror_sink
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: mirror_sink
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: mirror
+                      port_value: 8001

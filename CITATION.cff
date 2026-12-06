@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this project in academic work, please cite it as below."
+title: "Zero-Day API Anomaly Detection System Using Unsupervised Machine Learning"
+abstract: >-
+  An API-agnostic, out-of-band anomaly detection system for previously unseen
+  API attacks. It combines a feature-bagged Isolation Forest ensemble with a
+  univariate tail guard, calibrated against normal traffic only.
+authors:
+  - family-names: Batra
+    given-names: Rohan
+  - family-names: Shaktawat
+    given-names: Aryan Singh
+  - family-names: Pal
+    given-names: Rajdeep
+  - family-names: Mishra
+    given-names: Vikash
+    role: Supervisor
+date-released: 2026-09-18
+license: Apache-2.0
+repository-code: "https://github.com/rohanbatrain/zero-day-api-detector"
+keywords:
+  - anomaly-detection
+  - api-security
+  - zero-day
+  - isolation-forest
+  - unsupervised-learning

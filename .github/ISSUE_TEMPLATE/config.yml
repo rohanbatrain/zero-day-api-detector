@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/rohanbatrain/zero-day-api-detector/security/advisories/new
+    about: Please report vulnerabilities privately, not in a public issue.
+  - name: Questions and deployment help
+    url: https://github.com/rohanbatrain/zero-day-api-detector/discussions
+    about: Ask usage and operations questions in Discussions.

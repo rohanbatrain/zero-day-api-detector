@@ -1,0 +1,11 @@
+{
+  "name": "zero-day-detector-ui-tests",
+  "private": true,
+  "description": "Headless DOM integration tests for the dashboard (jsdom)",
+  "scripts": {
+    "test": "node ui_test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

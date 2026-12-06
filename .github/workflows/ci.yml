@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: python -m compileall -q src service stream retraining scripts deploy tests
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest
+
+  dashboard:
+    name: Dashboard tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard/tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/tests/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  e2e:
+    name: Pipeline + live service smoke
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Run full verification
+        env:
+          PYTHON: python
+        run: ./scripts/verify_all.sh
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: zero-day-api-detector:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  config-check:
+    name: Production config check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Reject unsafe production defaults
+        run: |
+          python - <<'PY'
+          from src.config import Settings
+
+          settings = Settings(
+              environment="production",
+              ingest_api_key="i" * 32,
+              admin_api_key="a" * 32,
+              ip_hash_salt="s" * 32,
+              allowed_hosts=("api.example.com",),
+              enable_demo=False,
+          )
+          settings.validate()
+
+          try:
+              Settings(
+                  environment="production",
+                  ingest_api_key="i" * 32,
+                  admin_api_key="a" * 32,
+                  ip_hash_salt="change-me",
+                  allowed_hosts=("*",),
+                  enable_demo=True,
+              ).validate()
+          except RuntimeError:
+              print("unsafe production config correctly rejected")
+          else:
+              raise SystemExit("unsafe production config was accepted")
+          PY

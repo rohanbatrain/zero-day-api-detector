@@ -1,0 +1,17 @@
+# Core ML / data
+numpy>=1.26,<3
+pandas>=2.2,<4
+scikit-learn>=1.5,<2
+joblib>=1.4,<2
+
+# Phase 2: real-time scoring service
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pydantic>=2.8,<3
+redis>=5,<9
+httpx>=0.27,<1
+python-dotenv>=1.0,<2
+
+# Evaluation plots and verification tooling
+matplotlib>=3.8,<4
+PyYAML>=6,<7

@@ -1,0 +1,207 @@
+# Reference Phase 3/4 deployment with production-safe defaults.
+#
+#   cp deploy/.env.example deploy/.env      # optional: set secrets / ports
+#   docker compose -f deploy/docker-compose.yml up --build -d
+#
+# Traffic path:  client -> envoy:10000 -> demo-api:9000
+#                                 \-> mirror:8001 (out-of-band scoring)
+#
+# On the first run a one-shot "trainer" service generates the synthetic
+# dataset and trains the model into a named volume. The detector and mirror
+# wait for it, then serve. Subsequent runs reuse the artifact.
+#
+# For a real production deployment, set APP_ENV=production, provide
+# INGEST_API_KEY, ADMIN_API_KEY, IP_HASH_SALT and ALLOWED_HOSTS, set
+# ENABLE_DEMO=false, and mount a reviewed model artifact (AUTO_TRAIN=false).
+# See docs/DEPLOYMENT.md.
+#
+# Enable the Phase 4 streaming profile (Kafka + consumer) with:
+#   docker compose -f deploy/docker-compose.yml --profile streaming up --build -d
+
+x-app: &app
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: zero-day-api-detector:local
+  restart: unless-stopped
+  init: true
+  environment: &app-env
+    APP_ENV: ${APP_ENV:-development}
+    MODEL_PATH: /app/models/isolation_forest.pkl
+    MODEL_SHA256: ${MODEL_SHA256:-}
+    REDIS_URL: redis://redis:6379/0
+    WINDOW_SECONDS: "60"
+    ALERT_PERCENTILE: "99"
+    ALERT_COOLDOWN_SECONDS: "300"
+    BOOTSTRAP_MODE: ${BOOTSTRAP_MODE:-true}
+    ENABLE_DEMO: ${ENABLE_DEMO:-true}
+    ENABLE_DASHBOARD: ${ENABLE_DASHBOARD:-true}
+    TELEMETRY_ENABLED: "true"
+    TELEMETRY_PATH: /app/data/telemetry.jsonl
+    IP_HASH_SALT: ${IP_HASH_SALT:-local-dev-salt-change-me}
+    INGEST_API_KEY: ${INGEST_API_KEY:-}
+    ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+    MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-10485760}
+    SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+    SIEM_WEBHOOK_URL: ${SIEM_WEBHOOK_URL:-}
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    KAFKA_TOPIC: api.mirror
+    DETECTOR_URL: http://detector:8000/score
+    DETECTOR_API_KEY: ${INGEST_API_KEY:-}
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  trainer:
+    <<: *app
+    command: ["ensure-model"]
+    restart: "no"
+    environment:
+      <<: *app-env
+      AUTO_TRAIN: "true"
+    volumes:
+      - model-data:/app/models
+      - telemetry-data:/app/data
+      - reports-data:/app/reports
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  detector:
+    <<: *app
+    command: ["uvicorn", "service.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
+    environment:
+      <<: *app-env
+      AUTO_TRAIN: "false"
+    volumes:
+      - model-data:/app/models
+      - telemetry-data:/app/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      trainer:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  mirror:
+    <<: *app
+    command: ["uvicorn", "service.mirror:app", "--host", "0.0.0.0", "--port", "8001", "--no-server-header"]
+    environment:
+      <<: *app-env
+      AUTO_TRAIN: "false"
+    volumes:
+      - model-data:/app/models
+      - telemetry-data:/app/data
+    ports:
+      - "8001:8001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      trainer:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8001/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  demo-api:
+    <<: *app
+    command: ["uvicorn", "deploy.demo_api.app:app", "--host", "0.0.0.0", "--port", "9000", "--no-server-header"]
+    environment:
+      <<: *app-env
+      AUTO_TRAIN: "false"
+      BOOTSTRAP_MODE: "false"
+    ports:
+      - "9000:9000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  envoy:
+    image: envoyproxy/envoy:v1.34-latest
+    command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      - "10000:10000"
+      - "9901:9901"
+    depends_on:
+      demo-api:
+        condition: service_healthy
+      mirror:
+        condition: service_healthy
+
+  kafka:
+    image: apache/kafka:3.9.0
+    profiles: ["streaming"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "9092:29092"
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+  consumer:
+    <<: *app
+    profiles: ["streaming"]
+    command: ["python", "-m", "stream.kafka_consumer"]
+    environment:
+      <<: *app-env
+      AUTO_TRAIN: "false"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DETECTOR_URL: http://detector:8000/score
+      DETECTOR_API_KEY: ${INGEST_API_KEY:-}
+    depends_on:
+      kafka:
+        condition: service_started
+      detector:
+        condition: service_healthy
+
+volumes:
+  model-data:
+  telemetry-data:
+  reports-data:
