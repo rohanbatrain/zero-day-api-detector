@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await app.state.pipeline.close()
 
+    docs_enabled = settings.enable_dashboard and not settings.is_production
     app = FastAPI(
         title="Zero-Day API Anomaly Detection Service",
         version="1.0.0",
@@ -88,8 +89,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "normal traffic."
         ),
         lifespan=lifespan,
-        docs_url="/docs" if settings.enable_dashboard else None,
+        docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     if settings.allowed_hosts != ("*",):

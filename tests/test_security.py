@@ -128,6 +128,14 @@ def test_dashboard_can_be_disabled(settings):
         assert client.get("/health").status_code == 200
 
 
+def test_docs_are_disabled_in_production(settings):
+    app = create_app(_production(settings))
+    with TestClient(app, base_url="http://api.example.com") as client:
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+        assert client.get("/health").status_code == 200
+
+
 def test_model_checksum_is_enforced(trained_model_path):
     with pytest.raises(RuntimeError, match="checksum mismatch"):
         DetectorStore(trained_model_path, expected_sha256="0" * 64).load()
